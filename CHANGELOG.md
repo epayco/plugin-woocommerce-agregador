@@ -7,6 +7,14 @@ y este proyecto adhiere a [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Fixed
+
+- **2 de diciembre de 2026** - Se mejoró el flujo de reintento de pago:
+  - Las confirmaciones se contrastan con Apiflow para verificar referencia, pedido y estado antes de actualizar la orden.
+  - Las referencias y estados procesados quedan registrados para ignorar callbacks repetidos sin bloquear un reintento aprobado.
+  - Los cambios de estado respetan la configuración de cancelación y no permiten que un callback tardío cancele un pedido pagado.
+  - La reducción y reposición de inventario usan las funciones idempotentes de WooCommerce para evitar ajustes duplicados durante reintentos.
+
 ### Changed
 
 - **23 de octubre de 2025** - Actualización para versión 2 del checkout de Davipay

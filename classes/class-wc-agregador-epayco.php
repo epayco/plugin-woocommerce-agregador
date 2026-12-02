@@ -6,6 +6,16 @@ if (! defined('ABSPATH')) {
 
 class WC_Agregador_Epayco extends WC_Payment_Gateway
 {
+    private const PAYMENT_REFERENCES_META = '_davipay_agregador_payment_references';
+    private const APPLIED_REFERENCE_META = '_davipay_agregador_applied_reference';
+    private const TRANSACTION_STATE_META = '_davipay_agregador_transaction_state';
+    private const APIFY_TOKEN_TTL = 600;
+    private const APIFLOW_STATE_CODES = array(
+        'Aceptada' => 1,
+        'Rechazada' => 2,
+        'Pendiente' => 3,
+        'Fallida' => 4,
+    );
 
     /**
      * Constructor for the gateway.
@@ -812,62 +822,43 @@ class WC_Agregador_Epayco extends WC_Payment_Gateway
         function successful_request($validationData)
         {
             global $woocommerce;
-            $order_id_info = sanitize_text_field($_GET['order_id']);
-            $order_id_explode = explode('=', $order_id_info);
-            $order_id_rpl  = str_replace('?ref_payco', '', $order_id_explode);
-            $order_id = $order_id_rpl[0];
-            $order = new WC_Order($order_id);
-            $isConfirmation = sanitize_text_field($_GET['confirmation']) == 1;
+            $order_id_info = isset($_GET['order_id']) ? sanitize_text_field(wp_unslash($_GET['order_id'])) : '';
+            $order_id = absint($order_id_info);
+            $order = $order_id ? wc_get_order($order_id) : false;
+            if (!$order) {
+                status_header(400);
+                echo 'invalid';
+                exit();
+            }
+            $isConfirmation = isset($_GET['confirmation']) && sanitize_text_field(wp_unslash($_GET['confirmation'])) == 1;
 
             if ($isConfirmation) {
-                $x_signature = sanitize_text_field($_REQUEST['x_signature']);
-                $x_cod_transaction_state = sanitize_text_field($_REQUEST['x_cod_transaction_state']);
-                $x_ref_payco = sanitize_text_field($_REQUEST['x_ref_payco']);
-                $x_transaction_id = sanitize_text_field($_REQUEST['x_transaction_id']);
-                $x_amount = sanitize_text_field($_REQUEST['x_amount']);
-                $x_currency_code = sanitize_text_field($_REQUEST['x_currency_code']);
-                $x_test_request = trim(sanitize_text_field($_REQUEST['x_test_request']));
-                $x_approval_code = trim(sanitize_text_field($_REQUEST['x_approval_code']));
-                $x_franchise = trim(sanitize_text_field($_REQUEST['x_franchise']));
-                $x_fecha_transaccion = trim(sanitize_text_field($_REQUEST['x_fecha_transaccion']));
+                $x_signature = isset($_REQUEST['x_signature']) ? sanitize_text_field(wp_unslash($_REQUEST['x_signature'])) : '';
+                $x_cod_transaction_state = isset($_REQUEST['x_cod_transaction_state']) ? sanitize_text_field(wp_unslash($_REQUEST['x_cod_transaction_state'])) : '';
+                $x_ref_payco = isset($_REQUEST['x_ref_payco']) ? sanitize_text_field(wp_unslash($_REQUEST['x_ref_payco'])) : '';
+                $x_transaction_id = isset($_REQUEST['x_transaction_id']) ? sanitize_text_field(wp_unslash($_REQUEST['x_transaction_id'])) : '';
+                $x_amount = isset($_REQUEST['x_amount']) ? sanitize_text_field(wp_unslash($_REQUEST['x_amount'])) : '';
+                $x_currency_code = isset($_REQUEST['x_currency_code']) ? sanitize_text_field(wp_unslash($_REQUEST['x_currency_code'])) : '';
+                $x_test_request = isset($_REQUEST['x_test_request']) ? trim(sanitize_text_field(wp_unslash($_REQUEST['x_test_request']))) : '';
+                $x_approval_code = isset($_REQUEST['x_approval_code']) ? trim(sanitize_text_field(wp_unslash($_REQUEST['x_approval_code']))) : '';
+                $x_franchise = isset($_REQUEST['x_franchise']) ? trim(sanitize_text_field(wp_unslash($_REQUEST['x_franchise']))) : '';
+                $x_fecha_transaccion = isset($_REQUEST['x_fecha_transaccion']) ? trim(sanitize_text_field(wp_unslash($_REQUEST['x_fecha_transaccion']))) : '';
             } else {
-                $ref_payco = sanitize_text_field($_REQUEST['ref_payco']);
-                if (empty($ref_payco)) {
-                    $ref_payco = $order_id_rpl[1];
-                }
-                if (!$ref_payco) {
-                    $explode = explode('=', $order_id);
-                    $ref_payco = $explode[1];
-                }
+                $ref_payco = isset($_REQUEST['ref_payco']) ? sanitize_text_field(wp_unslash($_REQUEST['ref_payco'])) : '';
 
                 if (!$ref_payco) {
-                    if ($this->epayco_agregador_testmode == "yes") {
-                        $order->update_status('epayco_agregador_cancelled');
-                        $order->add_order_note('Pago rechazado');
-                        $this->restore_order_stock($order->get_id());
-                    } else {
-                        $order->update_status('epayco-cancelled');
-                        $order->add_order_note('Pago rechazado');
-                        $this->restore_order_stock($order->get_id());
-                    }
-
-                    /*foreach ($order->get_items() as $item) {
-                    // Get an instance of corresponding the WC_Product object
-                    $product_id = $item->get_product()->id;
-                    $qty = $item->get_quantity(); // Get the item quantity
-                    WC()->cart->add_to_cart( $product_id ,(int)$qty);
-                }*/
                     wp_safe_redirect(wc_get_checkout_url());
                     exit();
                 }
 
-                $url = 'https://eks-ms-checkout-transaction-service.epayco.io/validation/v1/reference/' . $ref_payco;
-                $response = wp_remote_get($url);
-                $body = wp_remote_retrieve_body($response);
-                $jsonData = @json_decode($body, true);
-                $validationData = $jsonData['data'];
+                $jsonData = $this->getRefPayco($ref_payco);
+                if (!$jsonData) {
+                    wp_safe_redirect(wc_get_checkout_url());
+                    exit();
+                }
+                $validationData = $jsonData;
                 $x_signature = trim($validationData['x_signature']);
-                $x_cod_transaction_state = (int)trim($validationData['x_cod_transaction_state']) ?
+                $x_cod_transaction_state = (int) trim($validationData['x_cod_transaction_state']) ?
                     (int)trim($validationData['x_cod_transaction_state']) : (int)trim($validationData['x_cod_response']);
                 $x_ref_payco = trim($validationData['x_ref_payco']);
                 $x_transaction_id = trim($validationData['x_transaction_id']);
@@ -878,6 +869,33 @@ class WC_Agregador_Epayco extends WC_Payment_Gateway
                 $x_franchise = trim($validationData['x_franchise']);
                 $x_fecha_transaccion = trim($validationData['x_fecha_transaccion']);
             }
+
+            $apiflowData = $x_ref_payco ? $this->getTransactionFromApiflow($x_ref_payco) : false;
+            if (
+                !$apiflowData ||
+                (string) $apiflowData['x_ref_payco'] !== (string) $x_ref_payco ||
+                (string) $apiflowData['x_id_invoice'] !== (string) $order_id ||
+                ($isConfirmation && (int) $apiflowData['x_cod_transaction_state'] !== (int) $x_cod_transaction_state)
+            ) {
+                $this->log_payment_event('Davipay transaction verification failed for order ' . $order_id);
+                if ($isConfirmation) {
+                    status_header(400);
+                    echo 'invalid';
+                    exit();
+                }
+                wp_safe_redirect(wc_get_checkout_url());
+                exit();
+            }
+
+            $x_cod_transaction_state = $apiflowData['x_cod_transaction_state'];
+            $x_ref_payco = $apiflowData['x_ref_payco'];
+            $x_transaction_id = $apiflowData['x_transaction_id'];
+            $x_amount = $apiflowData['x_amount'];
+            $x_currency_code = $apiflowData['x_currency_code'];
+            $x_test_request = $apiflowData['x_test_request'];
+            $x_approval_code = $apiflowData['x_approval_code'];
+            $x_franchise = $apiflowData['x_franchise'];
+            $x_fecha_transaccion = $apiflowData['x_fecha_transaccion'];
 
             // Validamos la firma
             if ($order_id != "" && $x_ref_payco != "") {
@@ -912,7 +930,51 @@ class WC_Agregador_Epayco extends WC_Payment_Gateway
                 $validation = false;
             }
             if ($authSignature == $x_signature && $validation) {
-                switch ($x_cod_transaction_state) {
+                $appliedOrderId = $this->find_order_id_by_applied_ref($x_ref_payco);
+                if ($appliedOrderId > 0 && $appliedOrderId !== (int) $order_id) {
+                    $this->log_payment_event('Davipay reference already applied to another order: ' . $x_ref_payco);
+                    status_header(400);
+                    echo 'invalid';
+                    exit();
+                }
+
+                $paymentReferences = $order->get_meta(self::PAYMENT_REFERENCES_META, true);
+                if (!is_array($paymentReferences)) {
+                    $paymentReferences = $paymentReferences ? array_map('trim', explode(',', (string) $paymentReferences)) : array();
+                }
+                $legacyReference = (string) $order->get_meta('refDavipay_agregador', true);
+                $referenceAlreadySeen = in_array($x_ref_payco, $paymentReferences, true) || $legacyReference === (string) $x_ref_payco;
+                $transactionStates = $order->get_meta(self::TRANSACTION_STATE_META, true);
+                if (!is_array($transactionStates)) {
+                    $transactionStates = $referenceAlreadySeen
+                        ? array((string) $x_ref_payco => $transactionStates)
+                        : array();
+                }
+                $previousTransactionState = isset($transactionStates[(string) $x_ref_payco])
+                    ? $transactionStates[(string) $x_ref_payco]
+                    : null;
+                $sameTransactionState = $referenceAlreadySeen && (string) $previousTransactionState === (string) $x_cod_transaction_state;
+                $isRetryApproval = (int) $x_cod_transaction_state === 1 && in_array($current_state, array(
+                    'on-hold',
+                    'epayco_agregador-failed',
+                    'epayco_agregador-cancelled',
+                    'epayco_agregador_failed',
+                    'epayco_agregador_cancelled',
+                    'epayco-failed',
+                    'epayco-cancelled',
+                    'failed',
+                    'cancelled',
+                    'canceled',
+                ), true);
+                $alreadyPaid = $this->is_paid_order_status($current_state) && (int) $x_cod_transaction_state !== 6;
+
+                $paymentReferences[] = (string) $x_ref_payco;
+                $order->update_meta_data(self::PAYMENT_REFERENCES_META, array_values(array_unique($paymentReferences)));
+                $order->update_meta_data(self::APPLIED_REFERENCE_META, (string) $x_ref_payco);
+                $order->save();
+
+                if (!$alreadyPaid && (!$sameTransactionState || $isRetryApproval)) {
+                    switch ((int) $x_cod_transaction_state) {
                     case 1: {
                             if ($isTestMode == "true") {
                                 $message = "Modo:pruebas, \nref_davipay: " . $x_ref_payco . " \nFecha y hora transacción: " . $x_fecha_transaccion . " \nFranquicia/Medio de pago: " . $x_franchise . " \nCódigo de autorización: " . $x_approval_code;
@@ -949,57 +1011,15 @@ class WC_Agregador_Epayco extends WC_Payment_Gateway
                                 $orderStatus = $this->epayco_agregador_endorder_state;
                             }
 
-                            if (
-                                $current_state == "epayco_agregador_failed" ||
-                                $current_state == "epayco_agregador_cancelled" ||
-                                $current_state == "failed" ||
-                                $current_state == "cancelled" ||
-                                $current_state == "epayco-cancelled" ||
-                                $current_state == "epayco-failed"
-                            ) {
-                                if (!EpaycoOrderAgregador::ifStockDiscount($order_id)) {
-                                    //se descuenta el stock
-                                    EpaycoOrderAgregador::updateStockDiscount($order_id, 1);
-                                    if ($current_state != $orderStatus) {
-                                        if ($isTestMode == "true") {
-                                            $this->restore_order_stock($order->get_id(), "decrease");
-                                        } else {
-                                            if ($orderStatus == "epayco-processing" || $orderStatus == "epayco-completed") {
-                                                $this->restore_order_stock($order->get_id(), "decrease");
-                                            }
-                                        }
-
-                                        $order->payment_complete($x_ref_payco);
-                                        $order->update_status($orderStatus);
-                                        //$order->add_order_note($message);
-                                    }
-                                }
-                            } else {
-                                //Busca si ya se descontó el stock
-                                if (!EpaycoOrderAgregador::ifStockDiscount($order_id)) {
-                                    //se descuenta el stock
-                                    EpaycoOrderAgregador::updateStockDiscount($order_id, 1);
-                                }
-
-                                if (
-                                    $current_state == "epayco_agregador_processing" ||
-                                    $current_state == "epayco_agregador_completed" ||
-                                    $current_state == "processing_test" ||
-                                    $current_state == "completed_test" ||
-                                    $current_state == "epayco-processing" ||
-                                    $current_state == "epayco-completed" ||
-                                    $current_state == "processing-test" ||
-                                    $current_state == "completed-test" ||
-                                    $current_state == "processing" ||
-                                    $current_state == "completed"
-                                ) {
-                                } else {
-
-                                    $order->payment_complete($x_ref_payco);
-                                    $order->update_status($orderStatus);
-                                    //$order->add_order_note($message);
-                                }
+                            if (!EpaycoOrderAgregador::ifStockDiscount($order_id)) {
+                                EpaycoOrderAgregador::updateStockDiscount($order_id, 1);
                             }
+                            if (!$this->is_paid_order_status($current_state)) {
+                                $order->payment_complete($x_ref_payco);
+                                $order->update_status($orderStatus);
+                                $order->save();
+                            }
+                            $this->restore_order_stock($order_id, 'decrease');
                             echo "1";
                         }
                         break;
@@ -1007,19 +1027,7 @@ class WC_Agregador_Epayco extends WC_Payment_Gateway
                     case 4:
                     case 10:
                     case 11: {
-                            if (
-                                $current_state == "epayco_agregador_processing" ||
-                                $current_state == "epayco_agregador_completed" ||
-                                $current_state == "processing_test" ||
-                                $current_state == "completed_test" ||
-                                $current_state == "epayco-processing" ||
-                                $current_state == "epayco-completed" ||
-                                $current_state == "processing-test" ||
-                                $current_state == "completed-test" ||
-                                $current_state == "processing" ||
-                                $current_state == "completed"
-                            ) {
-                            } else {
+                            if (!$this->is_paid_order_status($current_state)) {
                                 if ($isTestMode == "true") {
                                     $message = "Modo:pruebas, \nref_davipay: " . $x_ref_payco . " \nFecha y hora transacción: " . $x_fecha_transaccion . " \nFranquicia/Medio de pago: " . $x_franchise . " \nCódigo de autorización: " . $x_approval_code;
                                     update_post_meta($order->get_id(), 'modo_agregador', esc_attr('Pruebas'));
@@ -1033,39 +1041,20 @@ class WC_Agregador_Epayco extends WC_Payment_Gateway
                                 update_post_meta($order->get_id(), 'autorizacion_agregador', esc_attr($x_approval_code));
                                 $messageClass = 'woocommerce-error';
 
-                                if ($current_state == "pending") {
-                                    $order->update_status('cancelled');
-                                    //$this->restore_order_stock($order->get_id(),"increase");
-                                    //$order->add_order_note($message);
-                                }
-                                if ($current_state == "on-hold") {
-                                    $order->update_status('cancelled');
-                                    //$order->add_order_note($message);
-                                }
+                                $cancelStatus = $this->epayco_agregador_cancelled_endorder_state
+                                    ? $this->epayco_agregador_cancelled_endorder_state
+                                    : 'cancelled';
+                                $order->update_status($cancelStatus);
+                                $order->save();
+                                $this->restore_order_stock($order_id);
                             }
 
                             echo "2";
-                            if (!$isConfirmation && $clear_cart) {
-                                //$woocommerce->cart->empty_cart();
-                                foreach ($order->get_items() as $item) {
-                                    // Get an instance of corresponding the WC_Product object
-                                    $product_id = $item->get_product()->id;
-                                    $qty = $item->get_quantity(); // Get the item quantity
-                                    //WC()->cart->add_to_cart( $product_id ,(int)$qty);
-                                }
-                                wp_safe_redirect(wc_get_checkout_url());
-                                exit();
-                            }
                         }
                         break;
                     case 3:
                     case 7: {
 
-                            //Busca si ya se restauro el stock y si se configuro reducir el stock en transacciones pendientes
-                            if (!EpaycoOrderAgregador::ifStockDiscount($order_id) && $this->get_option('epayco_agregador_reduce_stock_pending') != 'yes') {
-                                //actualizar el stock
-                                EpaycoOrderAgregador::updateStockDiscount($order_id, 1);
-                            }
                             if ($isTestMode == "true") {
                                 $message = "Modo:pruebas, \nref_davipay: " . $x_ref_payco . " \nFecha y hora transacción: " . $x_fecha_transaccion . " \nFranquicia/Medio de pago: " . $x_franchise . " \nCódigo de autorización: " . $x_approval_code;
                                 update_post_meta($order->get_id(), 'refDavipay_agregador', esc_attr($x_ref_payco));
@@ -1082,17 +1071,14 @@ class WC_Agregador_Epayco extends WC_Payment_Gateway
                             }
                             $message = 'Pago pendiente de aprobación';
                             $orderStatus = "on-hold";
-                            if ($current_state != $orderStatus) {
+                            if (!$this->is_paid_order_status($current_state) && $current_state != $orderStatus) {
                                 $order->update_status($orderStatus);
-                                //$order->add_order_note($message);
-                                /*if($current_state == "epayco_agregador_failed" ||
-                                $current_state == "epayco_agregador_cancelled" ||
-                                $current_state == "failed" ||
-                                $current_state == "epayco-cancelled" ||
-                                $current_state == "epayco-failed"
-                            ){
-                                $this->restore_order_stock($order->get_id(),"decrease");
-                            }*/
+                                $order->save();
+                            }
+                            if ($this->get_option('epayco_agregador_reduce_stock_pending') === 'yes') {
+                                $this->restore_order_stock($order_id, 'decrease');
+                            } else {
+                                $this->restore_order_stock($order_id);
                             }
                             echo "3";
                         }
@@ -1107,22 +1093,17 @@ class WC_Agregador_Epayco extends WC_Payment_Gateway
                         }
                         break;
                     default: {
-                            if (
-                                $current_state == "epayco_agregador_processing" ||
-                                $current_state == "epayco_agregador_completed" ||
-                                $current_state == "processing_test" ||
-                                $current_state == "completed_test" ||
-                                $current_state == "epayco-processing" ||
-                                $current_state == "epayco-completed" ||
-                                $current_state == "processing-test" ||
-                                $current_state == "completed-test" ||
-                                $current_state == "processing" ||
-                                $current_state == "completed"
-                            ) {
-                            } else {
-                                $message = 'Pago ' . sanitize_text_field($_REQUEST['x_transaction_state']) . $x_ref_payco;
+                            if (!$this->is_paid_order_status($current_state)) {
+                                $transactionState = isset($_REQUEST['x_transaction_state'])
+                                    ? sanitize_text_field(wp_unslash($_REQUEST['x_transaction_state']))
+                                    : '';
+                                $message = 'Pago ' . $transactionState . $x_ref_payco;
                                 $messageClass = 'woocommerce-error';
-                                $order->update_status('epayco-failed');
+                                $cancelStatus = $this->epayco_agregador_cancelled_endorder_state
+                                    ? $this->epayco_agregador_cancelled_endorder_state
+                                    : 'failed';
+                                $order->update_status($cancelStatus);
+                                $order->save();
                                 $order->add_order_note('Pago fallido o abandonado');
                                 $this->restore_order_stock($order->get_id());
                             }
@@ -1136,6 +1117,12 @@ class WC_Agregador_Epayco extends WC_Payment_Gateway
                     //si no se restauro el stock restaurarlo inmediatamente
                     $this->restore_order_stock($order_id);
                 };
+                $transactionStates[(string) $x_ref_payco] = (int) $x_cod_transaction_state;
+                $order->update_meta_data(self::TRANSACTION_STATE_META, $transactionStates);
+                $order->save();
+                } else {
+                    $this->log_payment_event('Duplicate or late Davipay transaction ignored for order ' . $order_id);
+                }
             } else {
                 if ($isTestMode == "true") {
                     if ($x_cod_transaction_state == 1) {
@@ -1174,43 +1161,24 @@ class WC_Agregador_Epayco extends WC_Payment_Gateway
                         }
                     }
                 } else {
-                    if (
-                        $current_state == "epayco_agregador_processing" ||
-                        $current_state == "epayco_agregador_completed" ||
-                        $current_state == "processing_test" ||
-                        $current_state == "completed_test" ||
-                        $current_state == "epayco-processing" ||
-                        $current_state == "epayco-completed" ||
-                        $current_state == "processing-test" ||
-                        $current_state == "completed-test" ||
-                        $current_state == "processing" ||
-                        $current_state == "completed"
-                    ) {
-                    } else {
+                    if (!$this->is_paid_order_status($current_state)) {
                         $message = 'Invalid signature';
-                        $orderStatus = 'epayco-failed';
                         if ($x_cod_transaction_state != 1 && !empty($x_cod_transaction_state)) {
-                            if (
-                                $current_state == "epayco_agregador_failed" ||
-                                $current_state == "epayco_agregador_cancelled" ||
-                                $current_state == "failed" ||
-                                $current_state == "cancelled" ||
-                                $current_state == "epayco-cancelled" ||
-                                $current_state == "epayco-failed"
-                            ) {
-                            } else {
-                                $this->restore_order_stock($order->get_id());
-                                $order->update_status($orderStatus);
-                                $order->add_order_note($message);
-                                $messageClass = 'error';
-                            }
+                            $this->restore_order_stock($order->get_id());
+                            $invalidStatus = $this->epayco_agregador_cancelled_endorder_state
+                                ? $this->epayco_agregador_cancelled_endorder_state
+                                : 'failed';
+                            $order->update_status($invalidStatus);
+                            $order->add_order_note($message);
+                            $order->save();
+                            $messageClass = 'error';
                         }
                         echo $x_cod_transaction_state . " Invalid signature " . $validation;
                     }
                 }
             }
 
-            if (isset($_REQUEST['confirmation'])) {
+            if ($isConfirmation) {
                 echo $x_cod_transaction_state;
                 exit();
             } else {
@@ -1224,8 +1192,10 @@ class WC_Agregador_Epayco extends WC_Payment_Gateway
             }
 
             $arguments = array();
-            foreach ($validationData as $key => $value) {
-                $arguments[$key] = $value;
+            if (is_array($validationData)) {
+                foreach ($validationData as $key => $value) {
+                    $arguments[$key] = $value;
+                }
             }
 
             unset($arguments["wc-api"]);
@@ -1239,6 +1209,179 @@ class WC_Agregador_Epayco extends WC_Payment_Gateway
 
             wp_redirect($redirect_url);
         }
+
+        private function getRefPayco($refPayco)
+        {
+            $response = wp_remote_get(
+                'https://secure.epayco.co/validation/v1/reference/' . rawurlencode($refPayco),
+                array('timeout' => 15)
+            );
+            if (is_wp_error($response) || 200 !== (int) wp_remote_retrieve_response_code($response)) {
+                $this->log_payment_event('Davipay reference lookup failed for ' . $refPayco);
+                return false;
+            }
+
+            $jsonData = json_decode(wp_remote_retrieve_body($response), true);
+            if (!is_array($jsonData) || empty($jsonData['data']) || !is_array($jsonData['data'])) {
+                return false;
+            }
+
+            return $jsonData['data'];
+        }
+
+        private function getTransactionFromApiflow($refPayco)
+        {
+            $tokenResponse = $this->getApifyToken();
+            if (!is_array($tokenResponse) || empty($tokenResponse['token'])) {
+                $this->log_payment_event('Unable to authenticate for Davipay transaction verification.');
+                return false;
+            }
+
+            $response = wp_remote_get(
+                'https://apiflow.epayco.io/payment/api/v1/transactions/' . rawurlencode($refPayco),
+                array(
+                    'timeout' => 15,
+                    'headers' => array(
+                        'Authorization' => 'Bearer ' . $tokenResponse['token'],
+                        'Content-Type' => 'application/json',
+                        'Accept' => 'application/json',
+                    ),
+                )
+            );
+            if (!is_wp_error($response) && in_array((int) wp_remote_retrieve_response_code($response), array(401, 403), true)) {
+                $tokenResponse = $this->getApifyToken(true);
+                if (!is_array($tokenResponse) || empty($tokenResponse['token'])) {
+                    return false;
+                }
+                $response = wp_remote_get(
+                    'https://apiflow.epayco.io/payment/api/v1/transactions/' . rawurlencode($refPayco),
+                    array(
+                        'timeout' => 15,
+                        'headers' => array(
+                            'Authorization' => 'Bearer ' . $tokenResponse['token'],
+                            'Content-Type' => 'application/json',
+                            'Accept' => 'application/json',
+                        ),
+                    )
+                );
+            }
+            if (is_wp_error($response) || 200 !== (int) wp_remote_retrieve_response_code($response)) {
+                $this->log_payment_event('Davipay transaction verification request failed for ' . $refPayco);
+                return false;
+            }
+
+            $body = json_decode(wp_remote_retrieve_body($response), true);
+            if (!is_array($body) || empty($body['success']) || empty($body['data']) || !is_array($body['data'])) {
+                return false;
+            }
+
+            $data = $body['data'];
+            if (!isset($data['status']) || !is_string($data['status']) || !isset(self::APIFLOW_STATE_CODES[$data['status']])) {
+                $this->log_payment_event('Davipay transaction verification returned an unknown state for ' . $refPayco);
+                return false;
+            }
+
+            return array(
+                'x_ref_payco' => (string) ($data['refPayco'] ?? ''),
+                'x_transaction_id' => (string) ($data['receipt'] ?? ''),
+                'x_amount' => $data['amount'] ?? 0,
+                'x_currency_code' => (string) ($data['currency'] ?? ''),
+                'x_cod_transaction_state' => self::APIFLOW_STATE_CODES[$data['status']],
+                'x_test_request' => !empty($data['testMode']) ? 'TRUE' : 'FALSE',
+                'x_approval_code' => (string) ($data['authorization'] ?? ''),
+                'x_franchise' => (string) ($data['franchise'] ?? ''),
+                'x_fecha_transaccion' => (string) ($data['date'] ?? ''),
+                'x_id_invoice' => (string) ($data['invoice'] ?? ''),
+            );
+        }
+
+        private function getApifyToken($forceRefresh = false)
+        {
+            $publicKey = trim($this->epayco_agregador_publickey);
+            $privateKey = trim($this->epayco_agregador_privatekey);
+            if ('' === $publicKey || '' === $privateKey) {
+                $this->log_payment_event('Missing Davipay API credentials for transaction verification.');
+                return false;
+            }
+
+            $transientKey = 'epayco_agregador_apify_' . md5($publicKey . ':' . $privateKey);
+            if (!$forceRefresh) {
+                $cachedToken = get_transient($transientKey);
+                if (is_array($cachedToken) && !empty($cachedToken['token'])) {
+                    return $cachedToken;
+                }
+            }
+
+            $response = wp_remote_post(
+                'https://apify.epayco.co/login',
+                array(
+                    'timeout' => 15,
+                    'headers' => array(
+                        'Content-Type' => 'application/json',
+                        'Authorization' => 'Basic ' . base64_encode($publicKey . ':' . $privateKey),
+                    ),
+                    'body' => wp_json_encode(array()),
+                )
+            );
+            if (is_wp_error($response) || 200 !== (int) wp_remote_retrieve_response_code($response)) {
+                $this->log_payment_event('Davipay API authentication failed for transaction verification.');
+                return false;
+            }
+
+            $body = json_decode(wp_remote_retrieve_body($response), true);
+            if (!is_array($body) || empty($body['token'])) {
+                $this->log_payment_event('Davipay API authentication response did not contain a token.');
+                return false;
+            }
+
+            $token = array('token' => $body['token']);
+            set_transient($transientKey, $token, self::APIFY_TOKEN_TTL);
+
+            return $token;
+        }
+
+        private function find_order_id_by_applied_ref($refPayco)
+        {
+            $orderIds = wc_get_orders(array(
+                'limit' => 1,
+                'return' => 'ids',
+                'status' => 'any',
+                'meta_key' => self::APPLIED_REFERENCE_META,
+                'meta_value' => $refPayco,
+            ));
+
+            return empty($orderIds) ? 0 : absint(reset($orderIds));
+        }
+
+        private function is_paid_order_status($status)
+        {
+            return in_array($status, array(
+                'processing',
+                'completed',
+                'processing_test',
+                'completed_test',
+                'processing-test',
+                'completed-test',
+                'epayco_agregador_processing',
+                'epayco_agregador_completed',
+                'epayco_agregador-processing',
+                'epayco_agregador-completed',
+                'epayco-processing',
+                'epayco-completed',
+                'epayco_processing',
+                'epayco_completed',
+                'refunded',
+            ), true);
+        }
+
+        private function log_payment_event($message)
+        {
+            if (class_exists('WC_Logger')) {
+                $logger = new WC_Logger();
+                $logger->add($this->id, $message);
+            }
+        }
+
         public function authSignature($x_ref_payco, $x_transaction_id, $x_amount, $x_currency_code)
         {
             $signature = hash(
@@ -1338,16 +1481,12 @@ class WC_Agregador_Epayco extends WC_Payment_Gateway
          */
         public function restore_order_stock($order_id, $operation = 'increase')
         {
-            $order = wc_get_order($order_id);
-            if (!get_option('woocommerce_manage_stock') == 'yes' && !sizeof($order->get_items()) > 0) {
+            if ('decrease' === $operation) {
+                wc_reduce_stock_levels($order_id);
                 return;
             }
-            foreach ($order->get_items() as $item) {
-                // Get an instance of corresponding the WC_Product object
-                $product = $item->get_product();
-                $qty = $item->get_quantity(); // Get the item quantity
-                wc_update_product_stock($product, $qty, $operation);
-            }
+
+            wc_increase_stock_levels($order_id);
         }
         public function getCustomerIp()
         {
