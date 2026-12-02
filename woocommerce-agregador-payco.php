@@ -5,7 +5,7 @@
  * @package WooCommerce Davipay Agregador
  *
  * Plugin Name: WooCommerce Davipay Agregador
- * Description: Plugin Davipay Agregador for WooCommerce.
+ * Description: Plugin Davipay Agregador for WooCommerce
  * Version: 8.1.0
  * Author: Davipay
  * Author URI: http://davipay.co
